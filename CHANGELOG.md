@@ -3,6 +3,13 @@
 The plugin and the VS Code extension have their own version numbers. The extension's changes are in
 [vscode/CHANGELOG.md](vscode/CHANGELOG.md).
 
+## Next
+
+- In an ordinary Claude chat, ask whether to go on in it or start a new one: Claude answers how much water, CO2 and petrol
+  a new one would spare. It counts loading the start of the new chat and a summary to carry over, so for a short chat it
+  says to stay, and below 10 steps it never says to move. When the totals fit both answers, it says that it is not clear. Say how many tokens your new chats start
+  with, and it is clear far more often.
+
 ## Plugin 0.16.0 (unreleased)
 
 All three changes are by [@portioli-labs](https://github.com/portioli-labs).

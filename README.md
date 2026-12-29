@@ -110,8 +110,11 @@ This chat so far: 💧 198 mL (range 34–883) of water · 🌳 11 g (range 2–
 About the same as 6.6 espressos of water · 5.4 km on an e-bike · 2 phone charges
 Measured: 1,084,694 tokens in 6 steps. Water and CO2 are estimates, not measurements.
 At API prices: $0.55 to $0.69. With a subscription you do not pay this.
-Each step re-reads about 180,000 tokens. A new chat for the next topic, and turning off connectors and skills you do not use, make every step lighter.
+Go on here: a new chat would not be clearly lighter. A step here reads about 180,000 tokens, about what a chat like this starts with.
+Turning off connectors and skills you do not use makes every step of a new chat lighter.
 ```
+
+**Go on here or start a new chat?** You can ask this too. Every step re-reads the whole chat, so in a long one a new chat for the next topic spares water and CO2: the answer says how much, over as many steps again as the chat has had, also as petrol not burned. But moving costs something first: Claude writes a summary of this chat (about 2,000 tokens, assumed), and the new chat writes that and part of its instructions and tools to the cache, which takes about 12 times the energy of re-reading them. How big that part is depends on what your other chats left in the cache: about a fifth in the chats we measured, all of it at worst. The answer subtracts all this, gives ranges, and tells you to stay when moving is not worth it. Below 10 steps it does not tell you to move: in the real sessions we checked, it rarely paid that early. Claude's counter gives totals, not single steps, so what the chat reads now and what it started with are estimated from the average and from what was written to the cache. Often that does not settle it, and the answer says so. It helps to know your own start: ask for the footprint right after the first message of a new chat, note the tokens a step reads, and give Claude that number when you ask, or once in your preferences ("my new chats start with about 170,000 tokens"). Measure it again when you change connectors, and for another project: chats of different projects can start very differently. It is harm you can avoid, not harm you have avoided: that depends on doing the same work with less.
 
 The tokens are measured where Claude has its `explain-usage` skill. Elsewhere they are estimated from the steps and the length of the chat, with a wide range, and the answer says so. Asking makes Claude re-read the chat a few times, so ask once, at the end. The result is not added to the numbers on your computer.
 

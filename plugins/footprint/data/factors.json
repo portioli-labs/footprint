@@ -1,5 +1,5 @@
 {
-  "revision": "2026-12-29",
+  "revision": "2026-12-30",
   "notes": "Estimates, not measurements. Anthropic publishes no energy data. Bands are wide on purpose. See README 'Method'.",
   "energy_wh_per_mtok": {
     "input":       {"low": 100, "central": 200, "high": 390},
@@ -30,12 +30,13 @@
     "pool_l": 2500000,
     "tree_kg_co2_per_year": 60,
     "car_kg_co2_per_km": 0.2423,
+    "petrol_kg_co2_per_l": 2.348,
     "phone_charge_wh": 19,
     "oven_w": 2000,
     "ebike_wh_per_km": 7,
     "ev_wh_per_km": 191
   },
-  "units_notes": "Tree and car from US EPA greenhouse gas equivalencies (0.060 t CO2 per urban tree per year; 3.90e-4 t CO2 per mile). Bottle, espresso, shower and pool are stated definitions. Looked up 2026-12-29: phone = one full charge in the same EPA page (0.019 kWh). Oven = a stated 2 kW, the low end of the 2-3 kW rated power EcoFlow gives and of the 2-5 kW EnergySage gives; a real oven switches on and off. E-bike = Bosch's average, motor only, without the rider. Electric car = average of the models in the EV Database (191 Wh/km), without charging losses.",
+  "units_notes": "Tree and car from US EPA greenhouse gas equivalencies (0.060 t CO2 per urban tree per year; 3.90e-4 t CO2 per mile). Petrol from the same page (8.887 kg CO2 per US gallon, burning only). Bottle, espresso, shower and pool are stated definitions. Looked up 2026-12-29: phone = one full charge in the same EPA page (0.019 kWh). Oven = a stated 2 kW, the low end of the 2-3 kW rated power EcoFlow gives and of the 2-5 kW EnergySage gives; a real oven switches on and off. E-bike = Bosch's average, motor only, without the rider. Electric car = average of the models in the EV Database (191 Wh/km), without charging losses.",
   "sources": [
     "https://www.simonpcouch.com/blog/2026-01-20-cc-impact/",
     "https://www.microsoft.com/en-us/research/?p=1150769",

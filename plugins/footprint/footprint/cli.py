@@ -6,6 +6,7 @@ and the hook exits 0 with no output.
 import contextlib
 import io
 import json
+import math
 import os
 import re
 import shlex
@@ -441,15 +442,81 @@ def cmd_project(_args):
         print(f"{FACES['gentle'][0]} {line}")
 
 
+def stay_or_start_new(model, sizes, steps, factors, unsure=False, incomplete=False):
+    """Print whether going on here or a new chat does less harm, over as many steps again as the chat has had.
+    Returns whether it printed: a model without factors has no answer."""
+    family = core.model_family(model)
+    first, latest = sizes["central"]
+    wh = core.energy_wh(chat.avoided(first, latest, steps), family, factors)
+    if not wh:
+        return False
+    now, start = f"{round(latest, -3):,}", f"{round(first, -3):,}"
+    pays = chat.pays_after(first, latest, factors)
+    if steps < chat.FEW and not incomplete and (unsure or pays is not None and steps >= pays):
+        print(f"Go on here for now: this chat has only {steps} step{'s' if steps != 1 else ''}, and a new one rarely pays before about {chat.FEW}. "
+              "Ask again later, or start a new chat when the topic changes.")
+        return True
+    if unsure:
+        average = f"{round((first + latest) // 2, -3):,}"
+        print(f"Not clear whether a new chat would be lighter: a step here reads about {average} tokens on average, but the totals do not show "
+              "how much of that is its start and how much was added since. Breaks, after which the chat is loaded again, and missing answers "
+              "hide it. If the next topic does not need this chat, start a new one; if it does, go on here.")
+        return True
+    if pays is None:
+        print(f"Go on here: a new chat would not be clearly lighter. A step here reads about {now} tokens, about what a chat like this starts with.")
+        return True
+    # The ends of the ranges: every size of the chat with the best and the worst move.
+    corners = [(size, case) for size in sizes.values() for case in chat.MOVE]
+    after = [chat.pays_after(*size, factors, case) for size, case in corners]
+    soonest = max(1, math.ceil(min(x for x in after if x is not None)))
+    longest = "never" if None in after else f"{math.ceil(max(after)):,}"
+    pays = max(1, math.ceil(pays))
+    when = f"after about {pays:,} more step{'s' if pays != 1 else ''} (range {soonest:,} to {longest})"
+    counted = f"That counts loading its start again and a summary of about {chat.MOVE['central'][1]:,} tokens to carry over"
+    if steps < pays:
+        print(f"Go on here for now. Each step here re-reads about {now} tokens and a new chat starts near {start} (both estimated), "
+              f"but it avoids harm only {when}. {counted}; with nothing to carry over, it is sooner.")
+        return True
+    ends = [core.energy_wh(chat.avoided(*size, steps, case), family, factors)[b] for size, case in corners for b in core.BANDS]
+    # At worst a new chat avoids nothing: then you would stay.
+    imp = core.impact({"low": max(0, min(ends)), "central": wh["central"], "high": max(ends)}, factors)
+    co2_kg = {b: x / 1000 for b, x in imp["co2_g"].items()}
+    petrol = {b: x / factors["units"]["petrol_kg_co2_per_l"] for b, x in co2_kg.items()}
+    print(f"Start a new chat, with a short summary of this one if you still need it. Each step here re-reads about {now} tokens; "
+          f"a new chat starts near {start}. Both are estimated: only the average is known.")
+    print(f"Harm you can avoid in the next {steps:,} step{'s' if steps != 1 else ''}: 💧 {small_or_large(imp['water_l'], 'mL', 'L')} of water not used · "
+          f"🌳 {small_or_large(co2_kg, 'g', 'kg')} CO2 not emitted · ⛽ like {small_or_large(petrol, 'mL', 'L')} of petrol not burned")
+    print(f"It pays off {when}. {counted}. Possible, not achieved: it counts only if you do the same work in the new chat.")
+    return True
+
+
+# Whole, so that one failed try is enough: each one makes Claude re-read the chat.
+CHAT_FORMAT = """Give either, for a measured chat, one line per model and then the kind of chat:
+measured MODEL INPUT OUTPUT CACHE_WRITE CACHE_READ STEPS
+now plain|project|tools [summarized] [mixed] [partial] [start=TOKENS]
+or, for an estimated chat, one line:
+estimated MODEL plain|project|tools STEPS CHARACTERS
+This line does not fit: """
+
+
 def cmd_chat(_args):
     """One ordinary chat, from its counters or from its steps and length (claude-skills/chat). On stdin, one line per model
-    'measured model input output cache_write cache_read steps', or a single 'estimated model kind steps chars'. Nothing is stored."""
+    'measured model input output cache_write cache_read steps', or a single 'estimated model kind steps chars'. A measured
+    chat can end with a 'now' line (see CHAT_FORMAT); its last model is then the one in use. Nothing is stored."""
     if sys.stdin.isatty():
         sys.exit("In a Claude chat, ask Claude for the chat's footprint.")
     lines = [x.split() for x in sys.stdin.read().splitlines() if x.strip()]
     if not lines:
         sys.exit("No chat to count.")
-    measured = lines[0][0] == "measured"
+    measured, sizes, now, unsure, start, incomplete = lines[0][0] == "measured", None, None, False, None, False
+    if measured and lines[-1][0] == "now":
+        now = lines.pop()
+        given = [x[6:] for x in now if x.startswith("start=")]
+        if len(given) > 1 or not all(re.fullmatch("[0-9]{1,7}", x) and 0 < int(x) <= chat.MOST_READ for x in given):
+            sys.exit(CHAT_FORMAT + " ".join(now))
+        now, start = [x for x in now if not x.startswith("start=")], int(given[0]) if given else None
+        if len(now) < 2 or now[1] not in chat.START or len(set(now)) < len(now) or not set(now[2:]) <= {"summarized", "mixed", "partial"}:
+            sys.exit(CHAT_FORMAT + " ".join(now))
     rows, steps, model_steps = {b: {} for b in core.BANDS}, 0, {}  # band -> model -> tokens; a measured chat has the same in all three
     for line in lines:
         try:
@@ -467,8 +534,7 @@ def cmd_chat(_args):
                     raise ValueError
                 bands = chat.estimate(kind, n, chars)
         except ValueError:
-            sys.exit("Not 'measured model input output cache_write cache_read steps' or one "
-                     f"'estimated model {'|'.join(chat.START)} steps chars': {' '.join(line)}")
+            sys.exit(CHAT_FORMAT + " ".join(line))
         if not chat.possible(bands["central"], n):
             sys.exit(f"No chat of {n} step{'s' if n != 1 else ''} can have these counts. Check the numbers and their order: {' '.join(line)}")
         steps += n
@@ -477,6 +543,10 @@ def cmd_chat(_args):
             total = rows[b].setdefault(model, dict.fromkeys(core.TOKEN_TYPES, 0))
             for kind_, count in bands[b].items():
                 total[kind_] += count
+    if now:
+        read, written = (sum(sum(t[k] for k in kinds) for t in rows["central"].values())
+                         for kinds in (("input", "cache_write", "cache_read"), ("input", "cache_write")))
+        sizes = chat.sizes_from(start, read, steps) if start else chat.sizes(now[1], read, written, steps, "summarized" in now)
     factors, price_list, today = core.load_factors(), prices.load_prices(), date.today().isoformat()
     s = {b: report.summarize(rows[b], factors) for b in core.BANDS}
     unknown = s["central"]["unknown_tokens"]
@@ -495,6 +565,10 @@ def cmd_chat(_args):
           + (f", {unknown:,} of them from models we cannot estimate" if 0 < unknown < n["central"] else "")
           + (". Water and CO2 cannot be estimated for this model." if unknown == n["central"]
              else ". Water and CO2 are estimates, not measurements."))
+    if now and "mixed" in now:
+        print(f"This chat used several models and the counter does not split them: all is counted as {lines[-1][1]}, so water, CO2 and price can be off.")
+    if now and "partial" in now:
+        print("Some answers of this chat are not in the counts, so the real total is higher.")
     if not measured and steps >= chat.LONG:
         print("In a chat this long the estimate is weak: the real numbers can be much higher, even above the range.")
     known = {m: prices.price_of(m, today, price_list) for m in rows["central"]}
@@ -507,9 +581,21 @@ def cmd_chat(_args):
         print(f"At API prices: {low if low == high else f'{low} to {high}'}. With a subscription you do not pay this.")
     else:
         print(f"No API price known for {', '.join(m for m, p in known.items() if not p)}.")
+    if not measured:  # one line, so model and kind are its own
+        sizes = {b: (start, round(start + chars / chat.CHARS_PER_TOKEN[b])) for b, start in chat.START[kind].items()}
+    if now:
+        incomplete = bool({"summarized", "partial"} & set(now))
+        unsure = not (chat.clear_from(start, sizes, read, steps, factors, incomplete) if start else chat.clear(sizes, read, written, steps, factors, incomplete))
+    if sizes and stay_or_start_new(model, sizes, steps, factors, unsure, incomplete):
+        if unsure and not start and not incomplete and steps >= chat.FEW:
+            print("To settle it next time, ask for the footprint right after the first message of a new chat and note the tokens a step reads: "
+                  "with that number, this answer is much surer.")
+        if sizes["central"][0] >= 100_000:
+            print("Turning off connectors and skills you do not use makes every step of a new chat lighter.")
+        return
     per_step = (n["central"] - s["central"]["by_type"]["output"]) // steps
     if per_step >= 100_000:
-        print(f"Each step re-reads about {round(per_step, -3):,} tokens. A new chat for the next topic, and turning off "
+        print(f"Each step re-read about {round(per_step, -3):,} tokens on average. A new chat for the next topic, and turning off "
               "connectors and skills you do not use, make every step lighter.")
 
 

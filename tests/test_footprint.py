@@ -3,6 +3,7 @@ import contextlib
 import csv
 import io
 import json
+import math
 import os
 import re
 import shutil
@@ -702,6 +703,142 @@ class TestHook(Env):
         self.assertNotIn(weak, self.run_fp("chat", stdin="estimated claude-opus-5-6 tools 99 600000").stdout)
         self.assertGreater(sum(chat.estimate("tools", 110, 700_000)["high"].values()), 64_673_290)  # what that chat really used
         self.assertNotIn(weak, self.run_fp("chat", stdin="measured claude-opus-5-6 20 50000 400000 20000000 120").stdout)
+
+    def test_long_chat_says_what_a_new_one_avoids(self):
+        out = self.run_fp("chat", stdin="measured claude-opus-5-6 0 100000 600000 14400000 50\nnow tools").stdout
+        # 300,000 a step on average and a usual start of 180,000: 420,000 now. 50 steps x 238,000 tokens not re-read: 238 Wh.
+        # Less the move, 19 Wh: 2,000 tokens of summary written by Claude, 38,000 of the start and the summary written to
+        # the cache, and one more step here that reads 420,000.
+        self.assertIn("re-reads about 420,000 tokens; a new chat starts near 180,000. Both are estimated", out)
+        self.assertIn("Harm you can avoid in the next 50 steps: 💧 1.2 L", out)
+        self.assertIn("🌳 63 g", out)
+        self.assertIn("⛽ like 27 mL", out)  # 0.0628 kg / 2.348 kg per litre
+        self.assertRegex(out, r"pays off after about 5 more steps \(range 3 to \d+\). That counts")
+        self.assertNotIn("on average", out)
+        two = self.run_fp("chat", stdin="measured mystery-1 0 1 1 1 1\nmeasured claude-opus-5-6 0 100000 600000 14400000 50\nnow tools").stdout
+        self.assertIn("Harm you can avoid in the next 51 steps", two)  # the last model is the one in use
+
+    def test_new_chat_that_would_not_pay(self):
+        out = self.run_fp("chat", stdin="measured claude-opus-5-6 0 5000 60000 1140000 6\nnow tools").stdout
+        self.assertRegex(out, r"Go on here for now\. .* \(both estimated\).* more steps \(range \d+ to never\)")
+        self.assertNotIn("Harm you can avoid", out)
+
+    def test_short_chat_does_not_contradict_itself(self):
+        # A step reads less than the usual start of 180,000: the start cannot be larger than the average.
+        for counts in ("0 900 30000 310000 2", "0 900 170000 170000 2", "0 900 170000 0 1"):
+            out = self.run_fp("chat", stdin=f"measured claude-opus-5-6 {counts}\nnow tools").stdout
+            self.assertIn("Go on here: a new chat would not be clearly lighter. A step here reads about 170,000 tokens", out)
+            for wrong in ("180,000", "may avoid more", "Harm", "never"):
+                self.assertNotIn(wrong, out)
+            self.assertLessEqual(len(out.splitlines()), 6)
+
+    def test_first_and_latest_step_from_the_totals(self):
+        for kind in chat.START:
+            for steps, average, written in ((1, 50_000, 50_000), (2, 170_000, 30_000), (20, 100_000, 20_000), (45, 300_000, 600_000), (50, 900_000, 9_000_000)):
+                for summarized in (False, True):
+                    got = chat.sizes(kind, steps * average, written, steps, summarized)
+                    for first, latest in got.values():
+                        self.assertTrue(0 < first <= average <= latest <= chat.MOST_READ, (kind, steps, got))
+                    self.assertEqual([x[0] for x in got.values()], sorted(x[0] for x in got.values()))
+        # Little written to the cache: the chat did not grow, so its start was heavy, whatever is usual.
+        self.assertEqual(chat.sizes("plain", 2_000_000, 20_000, 20)["central"], (100_000, 100_000))
+        # After a summary that says nothing of the start.
+        self.assertEqual(chat.sizes("plain", 2_000_000, 20_000, 20, True)["central"], (25_000, 175_000))
+
+    def test_new_chat_pays_from_the_step_it_names(self):
+        f = core.load_factors()
+        for first, latest in ((160_000, 190_000), (25_000, 60_000), (200_000, 500_000)):
+            named = [math.ceil(chat.pays_after(first, latest, f, case)) for case in ("best", "central", "worst")]
+            self.assertEqual(named, sorted(named))
+            for case, n in zip(("best", "central", "worst"), named):
+                for steps, better in ((n - 1, False), (n + 1, True)):
+                    wh = core.energy_wh(chat.avoided(first, latest, steps, case), "opus", f)
+                    self.assertEqual(wh["central"] > 0, better, (first, latest, steps, case))
+
+    def test_avoided_harm_of_an_estimated_chat(self):
+        out = self.run_fp("chat", stdin="estimated claude-opus-5-6 plain 60 600000").stdout
+        water = re.search(r"Harm you can avoid in the next 60 steps: 💧 ([\d.]+) L \(range ([\d.]+)–([\d.]+)\)", out)
+        central, low, high = map(float, water.groups())
+        self.assertTrue(0 <= low < central < high, out)
+        self.assertIn("Go on here", self.run_fp("chat", stdin="estimated claude-opus-5-6 tools 6 48000").stdout)
+
+    def test_summarized_chat(self):
+        chat_ = "measured claude-opus-5-6 0 5000 20000 1980000 20\n"
+        self.assertIn("Go on here", self.run_fp("chat", stdin=chat_ + "now plain").stdout)
+        out = self.run_fp("chat", stdin=chat_ + "now plain summarized").stdout
+        self.assertIn("a new chat starts near 25,000", out)
+        self.assertIn("Each step re-read about 100,000 tokens on average", self.run_fp("chat", stdin=chat_).stdout)
+
+    def test_chat_that_changed_model(self):
+        chat_ = "measured claude-opus-5-6 0 5000 50000 1450000 9\n"
+        plain, mixed = (self.run_fp("chat", stdin=chat_ + now).stdout for now in ("now tools", "now tools mixed"))
+        said = "This chat used several models and the counter does not split them: all is counted as claude-opus-5-6"
+        self.assertNotIn(said, plain)
+        self.assertEqual([x for x in mixed.splitlines() if not x.startswith(said)], plain.splitlines())
+        self.assertIn(said, self.run_fp("chat", stdin=chat_ + "now tools mixed summarized").stdout)
+
+    def test_unclear_when_the_average_hides_the_present(self):
+        not_clear = "Not clear whether a new chat would be lighter"
+        # 150,000 a step, but 500,000 written: loaded again after breaks, or grown a lot.
+        out = self.run_fp("chat", stdin="measured claude-opus-5-6 0 20000 500000 2500000 20\nnow tools mixed").stdout
+        self.assertIn(not_clear, out)
+        self.assertNotIn("Go on here:", out)
+        few = "measured claude-opus-5-6 0 5000 60000 1440000 10\n"
+        self.assertIn("Go on here:", self.run_fp("chat", stdin=few + "now tools").stdout)
+        out = self.run_fp("chat", stdin=few + "now tools partial").stdout
+        self.assertIn(not_clear, out)
+        self.assertIn("Some answers of this chat are not in the counts", out)
+
+    def test_unclear_when_two_chats_have_the_same_totals(self):
+        not_clear = "Not clear whether a new chat would be lighter: a step here reads about"
+        # 250,000 a step and 300,000 written: grown from the usual 180,000, or 240,000 from the start and one break.
+        out = self.run_fp("chat", stdin="measured claude-opus-5-6 0 10000 300000 4700000 20\nnow tools").stdout
+        self.assertIn(not_clear + " 250,000 tokens on average", out)
+        self.assertNotIn("Harm you can avoid", out)
+        # As heavy, with too little written for a break: it grew.
+        self.assertIn("Start a new chat", self.run_fp("chat", stdin="measured claude-opus-5-6 0 10000 200000 4800000 20\nnow tools").stdout)
+        # 150,000 a step, less than the usual start, but 110,000 written: it began lighter than usual and grew.
+        out = self.run_fp("chat", stdin="measured claude-opus-5-6 0 10000 110000 4390000 30\nnow tools").stdout
+        self.assertIn(not_clear + " 150,000 tokens on average", out)
+        self.assertNotIn("Go on here:", out)
+
+    def test_known_start_settles_it(self):
+        def said(counts, now):
+            return self.run_fp("chat", stdin=f"measured claude-opus-5-6 {counts}\nnow tools{now}").stdout
+        same = "0 10000 300000 4700000 20"  # 250,000 a step: not clear from the totals alone
+        self.assertIn("much surer", said(same, ""))
+        out = said(same, " start=170000")
+        self.assertIn("re-reads about 330,000 tokens; a new chat starts near 170,000", out)
+        self.assertNotIn("much surer", out)
+        self.assertIn("Go on here", said("0 10000 300000 1700000 8", " start=245000"))
+        self.assertIn("Not clear", said(same, " start=215000"))  # 236,500 would mean staying
+        self.assertIn("Not clear", said(same, " start=300000"))  # the average cannot be that much lower
+        self.assertIn("Not clear", said(same, " start=170000 summarized"))
+        self.assertIn("Go on here:", said("0 900 30000 310000 2", " start=175000"))
+        for bad in ("start=", "start=0", "start=-5", "start=1.5", "start=9999999", "start=1 start=2", "start=ten"):
+            r = self.run_fp("chat", stdin=f"measured claude-opus-5-6 {same}\nnow tools {bad}")
+            self.assertEqual((r.returncode, r.stdout), (1, ""), bad)
+
+    def test_few_steps_are_too_early_to_move(self):
+        def said(steps, more=""):  # 100,000 a step read on average, far more written than a step reads
+            return self.run_fp("chat", stdin=f"measured claude-opus-5-6 0 9000 {steps * 30000} {steps * 70000} {steps}\nnow plain{more}").stdout
+        early = "Go on here for now: this chat has only 9 steps"
+        self.assertIn(early, said(9))
+        self.assertIn(early, said(9, " start=40000"))
+        for hidden in ("Harm you can avoid", "Not clear", "much surer"):
+            self.assertNotIn(hidden, said(9))
+        self.assertNotIn("rarely pays", said(10))
+        self.assertIn("Start a new chat", said(10, " start=40000"))
+        self.assertIn("Not clear", said(9, " partial"))  # then the chat has more steps than the counts say
+
+    def test_bad_now_line(self):
+        ok = "measured claude-opus-5-6 100 5000 50000 1000000 6\n"
+        for bad in ("now", "now huge", "now tools long", "now claude-opus-5-6 tools", "now tools summarized twice", "now tools mixed mixed", "sizes claude-opus-5-6 1 2"):
+            r = self.run_fp("chat", stdin=ok + bad)
+            self.assertEqual((r.returncode, r.stdout), (1, ""), bad)
+            self.assertIn("now plain|project|tools [summarized] [mixed] [partial] [start=TOKENS]", r.stderr)
+        for bad in ("now tools", "estimated claude-opus-5-6 plain 3 500\nnow plain"):
+            self.assertEqual(self.run_fp("chat", stdin=bad).returncode, 1, bad)
 
     def test_chat_with_an_unknown_model(self):
         out = self.run_fp("chat", stdin="measured mystery-1 1 2 3 4 1").stdout
